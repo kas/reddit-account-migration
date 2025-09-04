@@ -33,6 +33,7 @@ SUBREDDIT_TYPE_KEY = 'subredditType'
 SUBREDDITS_KEY = 'subreddits'
 UPLOAD_PASSWORD_VARIABLE_NAME = 'UPLOAD_PASSWORD'
 UPLOAD_USERNAME_VARIABLE_NAME = 'UPLOAD_USERNAME'
+SUBREDDIT_UPLOAD_BATCH_SIZE = 1000
 USER_AGENT = 'reddit-account-migration'
 VISIBILITY_KEY = 'visibility'
 WAITING_TO_CHECK_REDDIT_INBOX_MESSAGE = 'Waiting 10 seconds to check Reddit inbox'
@@ -320,7 +321,7 @@ def upload_multireddits_to_reddit(multireddits, reddit):
     print('\nUploading multireddits to Reddit')
     print('Downloading existing multireddits to prevent collisions')
     existing_multireddits = download_multireddits_from_reddit(reddit, False)
-    existing_multireddits = [existing_multireddit[DISPLAY_NAME_KEY] for existing_multireddit in existing_multireddits]
+    existing_multireddits = set([existing_multireddit[DISPLAY_NAME_KEY] for existing_multireddit in existing_multireddits])
     if not should_overwrite(reddit=reddit):
         return
     multireddits_uploaded_count = 0
@@ -371,30 +372,44 @@ def upload_subreddits_to_reddit(reddit, subreddits):
     print('\nUploading subreddits to Reddit')
     if not should_overwrite(reddit=reddit):
         return
+
+    existing_subreddits = download_subreddits_from_reddit(reddit)
+    existing_subreddits = set([existing_subreddit[DISPLAY_NAME_KEY] for existing_subreddit in existing_subreddits])
+    
     subreddit_model_list = []
     for subreddit in subreddits:
         if subreddit[IS_QUARANTINED_KEY]:
             print(f"Skipping subreddit {subreddit[DISPLAY_NAME_KEY]} as it's quarantined")
-        elif subreddit[SUBREDDIT_TYPE_KEY] != 'private':
+        elif subreddit[SUBREDDIT_TYPE_KEY] not in ['private', 'user']:
+            if subreddit[DISPLAY_NAME_KEY] in existing_subreddits:
+                print(f"Skipping subreddit {subreddit[DISPLAY_NAME_KEY]} since the target user is already subscribed")
+                continue
             subreddit_model_list.append(reddit.subreddit(subreddit[DISPLAY_NAME_KEY]))
             continue
         else:
-            print(f"Skipping subreddit {subreddit[DISPLAY_NAME_KEY]} as it's private")
+            print(f"Skipping subreddit {subreddit[DISPLAY_NAME_KEY]} as it is not public")
         skipped_resources[SUBREDDITS_KEY].append(subreddit)
     batched_subreddit_model_list = []
     subreddit_model_batch = []
     for subreddit_model in subreddit_model_list:
         subreddit_model_batch.append(subreddit_model)
-        if len(subreddit_model_batch) == 1000:
+        if len(subreddit_model_batch) == SUBREDDIT_UPLOAD_BATCH_SIZE:
             batched_subreddit_model_list.append(subreddit_model_batch)
             subreddit_model_batch = []
     if subreddit_model_batch:
         batched_subreddit_model_list.append(subreddit_model_batch)
     subreddits_uploaded_count = 0
+    subreddits_failed_count = 0
     for subreddit_model_batch in batched_subreddit_model_list:
-        reddit.subreddit(subreddit_model_batch[0].display_name).subscribe(other_subreddits=subreddit_model_batch[1:])
-        subreddits_uploaded_count += len(subreddit_model_batch)
+        try:
+            reddit.subreddit(subreddit_model_batch[0].display_name).subscribe(other_subreddits=subreddit_model_batch[1:])
+            subreddits_uploaded_count += len(subreddit_model_batch)
+        except Exception as e:
+            print(f'Exception: {e}')
+            subreddits_failed_count += len(subreddit_model_batch)
+
         print('Subreddits uploaded:', subreddits_uploaded_count)
+        print('Subreddits failed:', subreddits_failed_count)
         time.sleep(10)
     print('Total subreddits uploaded:', subreddits_uploaded_count)
 
